@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>窗台雪人</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1a1b1f;font-family:system-ui,"Noto Sans TC",sans-serif;color:#ddd}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:pointer}
+#help{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:2}
+#help[hidden]{display:none}
+#box{position:relative;background:#26282e;border:1px solid #45474f;border-radius:14px;padding:18px 22px;max-width:460px;max-height:80vh;overflow:auto;font-size:14px;line-height:1.7}
+#box h2{margin:0 0 8px;font-size:17px;color:#fff}
+#box ul{margin:0;padding-left:18px}
+#close{position:absolute;top:10px;right:10px;padding:4px 10px}
+#bar{position:fixed;bottom:14px;left:0;right:0;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+button[hidden]{display:none}
+button,select{background:#2e3036;color:#eee;border:1px solid #45474f;border-radius:10px;padding:9px 16px;font-size:14px;cursor:pointer}
+#mode{appearance:none;-webkit-appearance:none;padding-right:32px;
+  background:#2e3036 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23eee' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 14px center}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="help" hidden><div id="box" role="dialog" aria-modal="true" aria-labelledby="ht">
+<button id="close" aria-label="關閉">✕</button><h2 id="ht">玩法說明</h2>
+<ul><li>滑鼠在雪地上左右移動：滾雪球（手機用手指滑）</li><li>游標往上移開或點一下：放下雪球</li><li>按住雪球貼著雪地拉：繼續滾大；往上提：拿起來</li><li>把雪球拖到另一顆上面：堆成雪人（上面的要比較小，最多三層）</li><li>點雪人：跳一下　拖曳：搬家或甩出去（摔太重會散掉）</li><li>快速點兩下雪人：換裝扮</li><li>四種模式：快樂雪人（不開戰、沒有龍）、一般、生命值、殊死鬥</li><li>除了快樂雪人，平台上有四個雪人就會開始雪球大戰</li><li>生命值、殊死鬥：雪人會走動閃避，被砸超過十次就解體</li><li>走動時吸收積雪、接住飄雪可以回血；剩一滴血時速度加倍</li><li>每丟第十次放大絕（隨機）：巨無霸雪球、雪崩、連發、冰凍彈</li><li>丟出的雪球落在平台上會變積雪（雪崩除外）；雪崩落地有 25% 變積雪、25% 留下雪球、其餘碎掉；雪崩砸中散落的雪球會生出新雪人；砸中兩層雪人（頭比雪崩球大）有一半機率變三層</li><li>生命值、殊死鬥：開戰五分鐘後噴火龍登場，之後每三十秒再來，每次噴一到三隻雪人，被火噴到扣半條血</li><li>殊死鬥：規則同生命值，另外可以隨時按按鈕叫出噴火龍</li></ul></div></div>
+<div id="bar"><button id="howto">玩法說明</button><select id="mode" aria-label="遊戲模式"><option value="happy">模式：快樂雪人</option><option value="normal" selected>模式：一般</option><option value="hp">模式：生命值</option><option value="death">模式：殊死鬥</option></select><button id="summon" hidden>🐉 叫出噴火龍</button><button id="storm">大雪：關</button><button id="reset">重新開始</button></div>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const STEP=6,KEY='sill-snowmen-v2';
+let W,H,base,left,right,h=[],men=[],flakes=[],puffs=[],storm=false,t=0;
+let ptr={x:-999,y:-999,down:false},drag=null,shots=[],hpMode=false,mode='normal',battle=false,roll=null,lastTap={m:null,t:0};
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function resize(){
+  const d=devicePixelRatio||1,oldL=left,oldW=right-left;
+  W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);
+  left=Math.max(12,W/2-420);right=Math.min(W-12,W/2+420);base=H*0.72;
+  const n=Math.floor((right-left)/STEP)+1,old=h;
+  h=Array.from({length:n},(_,i)=>old.length?old[Math.floor(i/n*old.length)]:26+Math.sin(i*.13)*5+Math.sin(i*.37)*2);
+  if(oldW>0)for(const m of men)m.x=left+(m.x-oldL)/oldW*(right-left);
+}
+const idx=x=>Math.max(0,Math.min(h.length-1,Math.round((x-left)/STEP)));
+const ground=x=>base-h[idx(x)];
+function make(x,r){return{x,y:ground(x),r,parts:[r],seeds:[rnd(0,100)],rot:0,vx:0,vy:0,style:Math.floor(rnd(0,4)),sq:0}}
+function centers(m){const c=[m.parts[0]*.9];for(let i=1;i<m.parts.length;i++)c.push(c[i-1]+(m.parts[i-1]+m.parts[i])*.72);return c}
+const topOf=m=>centers(m).at(-1)+m.parts.at(-1)*.9;
+function save(){try{localStorage.setItem(KEY,JSON.stringify(men.filter(m=>!off(m.x)).map(m=>({p:(m.x-left)/(right-left),a:m.parts,e:m.seeds,s:m.style}))))}catch(e){}}
+function load(){
+  men=[];
+  try{const s=JSON.parse(localStorage.getItem(KEY));if(Array.isArray(s))men=s.map(o=>{const m=make(left+o.p*(right-left),o.a[0]);m.parts=o.a;m.seeds=o.e||o.a.map(()=>rnd(0,100));m.style=o.s;return m})}catch(e){}
+}
+function puff(x,y,n,s=1){for(let i=0;i<n;i++)puffs.push({x,y,vx:rnd(-2,2)*s,vy:rnd(-3,.5)*s,r:rnd(1,3.5),life:rnd(30,60)})}
+function hit(x,y){
+  for(let i=men.length-1;i>=0;i--){const m=men[i];if(Math.abs(x-m.x)<m.r*1.15&&y<m.y+8&&y>m.y-topOf(m)-4)return m}
+  return null;
+}
+const off=x=>x<left||x>right;
+function scoop(b,x,dx){
+  const i=idx(x);let got=0;
+  for(let k=-2;k<=2;k++){const j=i+k;if(h[j]!==undefined){const take=Math.min(h[j]-8,1.6/(1+Math.abs(k)));if(take>0){h[j]-=take;got+=take}}}
+  if(got>0){b.r=Math.min(46,b.r+got*Math.min(Math.abs(dx),20)*.6/(b.r+8));b.parts[0]=b.r}
+}
+function drop(still){
+  if(!roll)return;
+  if(roll.r>10){roll.air=false;roll.vx=still?0:Math.max(-9,Math.min(9,roll.vx*.6));men.push(roll);if(men.length>25)men.shift();save()}
+  else puff(roll.x,roll.y,6);
+  roll=null;
+}
+cv.onpointerleave=()=>{if(!ptr.down)drop()};
+addEventListener('blur',()=>drop());
+cv.onpointerdown=e=>{
+  cv.setPointerCapture(e.pointerId);
+  const x=e.clientX,y=e.clientY;ptr={x,y,down:true};
+  drop(true);
+  const m=hit(x,y);
+  if(m){
+    const now=performance.now();
+    if(m.parts.length>1&&lastTap.m===m&&now-lastTap.t<320){m.style=(m.style+1)%4;puff(m.x,m.y-topOf(m),10);save()}
+    lastTap={m,t:now};
+    drag={m,dx:m.x-x,dy:m.y-y,sx:x,sy:y,moved:false,px:x,py:y,vx:0,vy:0};
+  }
+};
+cv.onpointermove=e=>{
+  const x=e.clientX,y=e.clientY,px=ptr.x;ptr.x=x;ptr.y=y;
+  if(drag){
+    if(Math.hypot(x-drag.sx,y-drag.sy)>8)drag.moved=true;
+    if(drag.moved){
+      const m=drag.m,ox=m.x;drag.vx=x-drag.px;drag.vy=y-drag.py;m.x=x+drag.dx;m.y=y+drag.dy;m.vx=m.vy=0;m.air=false;
+      // 單顆雪球貼著雪地拉：邊滾邊變大；往上提就是拿起來
+      if(m.parts.length===1&&!off(m.x)&&m.y>=ground(m.x)-18){
+        scoop(m,m.x,m.x-ox);m.rot+=(m.x-ox)/Math.max(m.r,6);m.y=ground(m.x)+4;drag.vy=0;
+        if(Math.abs(m.x-ox)>1)puff(m.x,ground(m.x),1,.7);
+      }
+    }
+    drag.px=x;drag.py=y;
+  }else if(roll&&off(x)&&Math.abs(y-ground(x))<80){
+    roll.x=x;roll.air=true;roll.vx=Math.max(-4,Math.min(4,x-px));roll.vy=0;men.push(roll);roll=null;save();
+  }else if((ptr.down||e.pointerType==='mouse')&&x>left&&x<right&&Math.abs(y-ground(x))<40&&(roll||!hit(x,y))){
+    if(!roll){roll=make(x,3)}
+    const dx=x-px;
+    scoop(roll,x,dx);
+    roll.rot+=(x-roll.x)/Math.max(roll.r,6);roll.x=x;roll.y=ground(x)+4;roll.vx=dx;
+    if(Math.abs(dx)>1)puff(x,ground(x),1,.7);
+  }else drop();
+};
+function tryStack(a){
+  if(a.parts.length>1||a.vy<0)return false;
+  for(const b of men){
+    if(b===a||b.dead||b.air||b.parts.length>2||(drag&&drag.m===b))continue;
+    const tr=b.parts.at(-1),top=b.y-topOf(b);
+    if(Math.abs(a.x-b.x)>tr||a.y<top-4||a.y>top+tr*1.4)continue;
+    if(a.r>tr*1.15){a.vx=a.x<b.x?-4:4;a.vy=-4;puff(a.x,a.y,8);return false}
+    b.parts.push(a.r);b.seeds.push(a.seeds[0]);b.sq=.2;a.dead=true;puff(b.x,top,18);save();return true;
+  }
+  return false;
+}
+cv.onpointerup=cv.onpointercancel=()=>{
+  ptr.down=false;
+  drop();
+  if(drag){const m=drag.m;
+    if(drag.moved){m.vx=Math.max(-18,Math.min(18,drag.vx));m.vy=Math.max(-18,Math.min(18,drag.vy));m.air=true}
+    else if(!m.air){m.vy=-6;m.air=true;puff(m.x,m.y,6)}
+    drag=null;save()}
+};
+const summonBtn=document.getElementById('summon');
+// 下拉選單寬度跟著目前選項的文字，箭號才不會離太遠
+function fitMode(){
+  const el=document.getElementById('mode'),c=getComputedStyle(el);
+  g.save();g.font=c.fontSize+' '+c.fontFamily;
+  el.style.width=Math.ceil(g.measureText(el.selectedOptions[0].text).width)+parseFloat(c.paddingLeft)+parseFloat(c.paddingRight)+4+'px';
+  g.restore();
+}
+function setMode(v){
+  mode=v;hpMode=v==='hp'||v==='death';battle=false;shots=[];calm();
+  for(const m of men){m.hits=0;m.thrown=0;m.say=0;m.frozen=0;m.snow=0;m.plus=0;m.goal=undefined}
+  summonBtn.hidden=v!=='death';fitMode();save();
+}
+document.getElementById('mode').onchange=e=>setMode(e.target.value);
+summonBtn.onclick=()=>{if(!dragon)spawnDragon()};
+setTimeout(()=>setMode(document.getElementById('mode').value)); // 瀏覽器可能記住上次的選項
+const help=document.getElementById('help');
+document.getElementById('howto').onclick=()=>{drop(true);help.hidden=false};
+document.getElementById('close').onclick=()=>help.hidden=true;
+help.onclick=e=>{if(e.target===help)help.hidden=true};
+addEventListener('keydown',e=>{if(e.key==='Escape')help.hidden=true});
+document.getElementById('storm').onclick=e=>{storm=!storm;e.target.textContent='大雪：'+(storm?'開':'關')};
+document.getElementById('reset').onclick=()=>{try{localStorage.removeItem(KEY)}catch(e){}h=[];shots=[];calm();resize();load()};
+function circle(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+function ball(r,y,rot,seed){
+  const q=Math.max(0,Math.min(1,(44-r)/32)); // 越大越圓
+  g.fillStyle='#fff';g.beginPath();
+  for(let i=0;i<48;i++){
+    const a=i/48*Math.PI*2,k=1+q*(.1*Math.sin(2*a+seed)+.065*Math.sin(3*a+seed*2.7)+.03*Math.sin(5*a+seed*4.3));
+    g.lineTo(Math.cos(a+rot)*r*k,y+Math.sin(a+rot)*r*k);
+  }
+  g.fill();
+}
+function snowman(m){
+  const p=m.parts,c=centers(m),n=p.length,s=m.sq||0;
+  g.save();g.translate(m.x,m.y);g.scale(1+s,1-s);
+  if(n===1){ball(p[0],-c[0],m.rot,m.seeds[0]);g.restore();return}
+  const r=p[0],mid=-c[n-2],hr=p[n-1],hy=-c[n-1],ar=p[n-2];
+  g.strokeStyle='#6b5140';g.lineWidth=Math.max(1.5,r*.09);g.lineCap='round';
+  if(m.throwT>0)m.throwT--;
+  const wave=m.air||m.throwT?-r*.5:Math.sin(t*.04+m.x)*r*.08;
+  for(const d of[-1,1]){g.beginPath();g.moveTo(d*ar*.8,mid);g.lineTo(d*ar*1.65,mid-ar*.3+wave);g.lineTo(d*ar*1.85,mid-ar*.7+wave);g.stroke()}
+  p.forEach((q,i)=>circle(0,-c[i],q,'#fff'));
+  const lx=Math.max(-1,Math.min(1,(ptr.x-m.x)/150))*hr*.15,ly=Math.max(-1,Math.min(1,(ptr.y-(m.y+hy))/150))*hr*.12;
+  for(const d of[-1,1])circle(d*hr*.35+lx,hy-hr*.15+ly,Math.max(1.3,hr*.11),'#26272b');
+  g.fillStyle='#e8892f';g.beginPath();g.moveTo(lx,hy+hr*.02+ly);g.lineTo(lx+hr*.8,hy+hr*.18+ly);g.lineTo(lx,hy+hr*.28+ly);g.fill();
+  const neck=hy+hr*.8;
+  if(m.style===1||m.style===3){const c=m.style===1?'#3f8f6b':'#4f73c4';g.fillStyle=c;g.fillRect(-hr*.9,neck-hr*.18,hr*1.8,hr*.36);g.fillRect(hr*.2,neck,hr*.34,hr*.95)}
+  if(m.style===2){g.fillStyle='#2b2c31';g.fillRect(-hr*.95,hy-hr*.92,hr*1.9,hr*.2);g.fillRect(-hr*.6,hy-hr*1.8,hr*1.2,hr*.95);g.fillStyle='#b8433d';g.fillRect(-hr*.6,hy-hr*1.1,hr*1.2,hr*.18)}
+  if(m.style===3){g.fillStyle='#b8433d';g.beginPath();g.moveTo(-hr*.8,hy-hr*.65);g.quadraticCurveTo(0,hy-hr*2.2,hr*.9,hy-hr*1.3);g.lineTo(hr*.8,hy-hr*.65);g.fill();circle(hr*.9,hy-hr*1.3,hr*.2,'#fff');g.fillStyle='#fff';g.fillRect(-hr*.85,hy-hr*.8,hr*1.7,hr*.24)}
+  g.restore();
+}
+// 雪球大戰：平台上有四個以上雪人時開打
+const MAXHIT=10; // 被砸超過這個次數就解體
+// 吸雪回血：g 以「格血」為單位
+function absorb(m,v){
+  if(!m.hits)return;
+  m.snow=(m.snow||0)+v;
+  if(m.snow>=1){m.snow-=1;m.hits=Math.max(0,m.hits-1);m.plus=40}
+}
+function dodge(m){
+  let dir=0;
+  for(const b of shots){
+    if(b.from===m||b.age<16||b.delay>0)continue;
+    let x=b.x,y=b.y,vy=b.vy;const ty=m.y-topOf(m)*.6;
+    for(let i=0;i<40&&!(vy>0&&y>=ty);i++){vy+=.35;x+=b.vx;y+=vy}
+    if(Math.abs(x-m.x)<m.r+(b.big?26:10)){dir=m.x>=x?1:-1;break}
+  }
+  const lo=left+m.r,hi=right-m.r;let speed=1.5;
+  if(dir){if((dir<0&&m.x<=lo+2)||(dir>0&&m.x>=hi-2))dir=-dir;m.goal=undefined}
+  else{
+    if(m.goal===undefined||Math.abs(m.goal-m.x)<3)m.goal=rnd(lo,hi);
+    dir=Math.sign(m.goal-m.x);speed=.6;
+  }
+  if((m.hits||0)>=MAXHIT)speed*=2;
+  const before=m.x;m.x=Math.max(lo,Math.min(hi,m.x+dir*speed));
+  const moved=Math.abs(m.x-before),i=idx(m.x);
+  if(m.hits&&moved>0)for(let k=-1;k<=1;k++){
+    const j=i+k,take=Math.min((h[j]||0)-8,moved*.04);
+    if(take>0){h[j]-=take;absorb(m,take/56);if(Math.random()<.04)puff(m.x,ground(m.x),1,.5)}
+  }
+}
+const ULTS=['巨無霸雪球','雪崩','連發','冰凍彈'];
+function lob(from,x,y,o,T,extra){
+  const G=.35;
+  shots.push({x,y,vx:(o.x+rnd(-12,12)-x)/T,vy:(o.y-topOf(o)*.65-y-G*T*(T+1)/2)/T,from,age:0,done:new Set(),...extra});
+}
+function ult(m,others,x,y){
+  const k=Math.floor(Math.random()*ULTS.length),o=others[Math.floor(Math.random()*others.length)];
+  m.say=75;m.sayText=ULTS[k]+'！';
+  if(k===0)lob(m,x,y,o,70,{big:true});
+  else if(k===1){ // 雪崩：整排從天而降，包括自己都要閃
+    const n=8,gap=(right-left)/n,shift=rnd(0,gap);
+    for(let i=0;i<n;i++)shots.push({x:left+shift+i*gap,y:-10,vx:0,vy:0,from:null,age:0,done:new Set(),size:11,delay:Math.floor(rnd(0,18))});
+  }else if(k===2){
+    for(let i=0;i<5;i++)lob(m,x,y,others[i%others.length],Math.round(rnd(30,48)),{size:5,delay:i*7});
+  }else lob(m,x,y,o,45,{ice:true,size:10});
+}
+// 雪球落地變積雪：amt 增高量、w 範圍
+function pile(x,amt,w){
+  const i=idx(x);
+  for(let k=-w;k<=w;k++){const j=i+k;if(h[j]!==undefined)h[j]=Math.max(h[j],Math.min(55,h[j]+amt*(1-Math.abs(k)/(w+1))))}
+}
+// 噴火龍：開戰 5 分鐘後登場，之後每 30 秒一次
+const FIRST=300000,EVERY=30000;
+let warMs=0,nextDragon=FIRST,lastTick=0,dragon=null;
+function calm(){warMs=0;nextDragon=FIRST;dragon=null}
+const onSill=()=>men.filter(m=>m.parts.length>1&&!m.dead&&!off(m.x));
+function spawnDragon(){
+  const pool=onSill().sort(()=>Math.random()-.5),d=Math.random()<.5?1:-1;
+  dragon={d,x:d>0?-160:W+160,y:base-230,burn:0,targets:pool.slice(0,1+Math.floor(Math.random()*3))};
+}
+function dragonTick(){
+  const now=performance.now(),dt=Math.min(250,now-(lastTick||now));lastTick=now;
+  if(!hpMode){calm();return} // 只有生命值和殊死鬥有龍
+  // 龍出現過就一直回來，直到平台上沒有雪人
+  if(!onSill().length||(!battle&&warMs<FIRST)){warMs=0;nextDragon=FIRST}
+  else{
+    warMs+=dt;
+    if(warMs<nextDragon){
+      const left_=Math.ceil((nextDragon-warMs)/1000);
+      g.fillStyle='#ffb36b';g.font='14px system-ui';g.textAlign='center';
+      g.fillText('噴火龍 '+Math.floor(left_/60)+':'+String(left_%60).padStart(2,'0')+' 後出現',W/2,H*.3+26);
+    }else if(!dragon){nextDragon+=EVERY;spawnDragon()}
+  }
+  if(!dragon)return;
+  const q=dragon;
+  while(q.targets.length&&(q.targets[0].dead||!men.includes(q.targets[0])))q.targets.shift();
+  const v=q.targets[0];
+  if(v){
+    const goal=v.x-q.d*110;
+    const gap=goal-q.x;q.x+=Math.max(-7,Math.min(7,gap));
+    if(!q.burn&&Math.abs(gap)>7){}
+    else{
+      const mx=q.x+q.d*78,my=q.y-14,ty=v.y-topOf(v)/2;q.burn++;
+      for(let i=0;i<9;i++){const k=Math.random();
+        circle(mx+(v.x-mx)*k+rnd(-16,16)*k,my+(ty-my)*k+rnd(-12,12)*k,4+k*13,['#ffe27a','#ff9d2e','#e5482b'][Math.floor(Math.random()*3)])}
+      v.sq=.1;
+      if(q.burn===1)q.burnt=new Set();
+      // 被火噴到：扣半條血，同一口火每隻只扣一次
+      if(q.burn>8)for(const m of onSill()){
+        if(q.burnt.has(m)||Math.abs(m.x-v.x)>m.r+12)continue;
+        q.burnt.add(m);m.hits=(m.hits||0)+(MAXHIT+1)/2;m.sq=.3;puff(m.x,m.y-topOf(m)/2,24);
+        if(m.hits>MAXHIT){m.dead=true;puff(m.x,m.y-topOf(m)/2,70,1.4);save()}
+      }
+      if(q.burn>45){q.targets.shift();q.burn=0}
+    }
+  }else{
+    q.x+=q.d*8;q.y-=1.5;
+    if(q.x<-200||q.x>W+200){dragon=null;return}
+  }
+  drawDragon(q);
+}
+function drawDragon(q){
+  const flap=Math.sin(t*.25)*30;
+  const poly=(c,p)=>{g.fillStyle=c;g.beginPath();p.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.fill()};
+  g.save();g.translate(q.x,q.y+Math.sin(t*.1)*6);g.scale(q.d,1);
+  poly('#8e2f2a',[[-5,-10],[-60,-55-flap],[-38,-28-flap*.4],[-48,-12],[-20,-6]]);
+  poly('#b8433d',[[-35,4],[-105,-6],[-120,-22],[-112,6],[-40,24]]);
+  g.fillStyle='#c94f44';g.beginPath();g.ellipse(-5,10,46,24,0,0,7);g.fill();
+  g.beginPath();g.ellipse(4,20,30,12,0,0,7);g.fillStyle='#f0c27b';g.fill();
+  poly('#c94f44',[[20,6],[42,-30],[62,-22],[40,18]]);
+  g.fillStyle='#c94f44';g.beginPath();g.ellipse(58,-22,22,16,0,0,7);g.fill();
+  poly('#c94f44',[[68,-30],[92,-20],[68,-10]]);
+  poly('#f0e3c0',[[48,-35],[38,-56],[58,-36]]);
+  circle(62,-27,4,'#ffe27a');circle(63,-27,1.8,'#222');
+  poly('#e0675a',[[0,-6],[30,-52+flap],[14,-30+flap*.5],[-8,-40+flap*.6],[-18,-2]]);
+  for(const x of[-22,14]){g.fillStyle='#a13b33';g.fillRect(x,28,9,14)}
+  g.restore();
+}
+function fight(){
+  const army=men.filter(m=>m.parts.length>1&&!m.air&&!off(m.x)&&!(drag&&drag.m===m));
+  if(mode==='happy')battle=false;
+  else if(army.length>=4)battle=true;
+  else if(!hpMode||army.length<2)battle=false;
+  if(hpMode){
+    for(const m of army){
+      if(!(m.frozen>0))dodge(m);
+      const w=Math.max(30,m.r*1.6),y=m.y-topOf(m)-30,v=Math.max(0,1-(m.hits||0)/(MAXHIT+1));
+      g.fillStyle='#45474f';g.fillRect(m.x-w/2,y,w,5);
+      g.fillStyle=v>.5?'#57c07a':v>.25?'#e3b341':'#e0605a';g.fillRect(m.x-w/2,y,w*v,5);
+      if(m.plus>0){m.plus--;g.fillStyle='#57c07a';g.font='bold 14px system-ui';g.textAlign='center';g.fillText('+1',m.x,y-44+m.plus*.5)}
+    }
+  }
+  if(battle){/*戰鬥中*/
+    for(const m of army){
+      if(m.cool===undefined)m.cool=rnd(20,90);
+      if(m.frozen>0||--m.cool>0)continue;
+      m.cool=rnd(50,140);m.throwT=18;
+      const others=army.filter(o=>o!==m),o=others[Math.floor(Math.random()*others.length)];
+      m.thrown=(m.thrown||0)+1;
+      const x=m.x,y=m.y-topOf(m)*.75;
+      if(m.thrown%10===0)ult(m,others,x,y);
+      else lob(m,x,y,others[Math.floor(Math.random()*others.length)],Math.round(rnd(35,55)));
+    }
+    g.fillStyle='#fff';g.font='bold 22px system-ui';g.textAlign='center';g.fillText('❄ 雪球大戰！❄',W/2,H*.3);
+  }
+  for(const m of men)if(m.say>0){m.say--;g.fillStyle='#ffd76a';g.font='bold 16px system-ui';g.textAlign='center';g.fillText(m.sayText,m.x,m.y-topOf(m)-48)}
+  for(const m of men)if(m.frozen>0){
+    m.frozen--;g.fillStyle='rgba(120,200,255,.45)';g.beginPath();g.roundRect(m.x-m.r-4,m.y-topOf(m)-4,m.r*2+8,topOf(m)+8,10);g.fill();
+  }
+  shots=shots.filter(b=>{
+    if(b.delay>0){b.delay--;return true}
+    b.vy+=.35;b.x+=b.vx;b.y+=b.vy;b.age++;
+    const size=b.big?24:(b.size||6),pad=b.big?size:0;
+    if(b.from===null){ // 雪崩打到散落的雪球：長出頭變成新雪人
+      const o=men.find(o=>o.parts.length===1&&!o.dead&&!o.air&&!(drag&&drag.m===o)&&Math.abs(b.x-o.x)<o.r+size*.5&&b.y>o.y-topOf(o)-size&&b.y<o.y);
+      if(o){
+        o.r=Math.max(18,o.r);o.parts=[o.r,o.r*.7];o.seeds=[o.seeds[0],rnd(0,100)];o.sq=.3;o.vx=0;
+        o.hits=0;o.thrown=0;o.cool=undefined;puff(o.x,o.y-topOf(o),30);save();return false;
+      }
+    }
+    for(const m of men){
+      if(m===b.from||m.dead||m.parts.length<2||b.age<=8||b.done.has(m))continue;
+      if(!(Math.abs(b.x-m.x)<m.r+pad&&b.y>m.y-topOf(m)-pad&&b.y<m.y+pad))continue;
+      b.done.add(m);
+      // 雪崩砸中兩層雪人且頭比雪崩球大：50% 長成三層（不扣血）
+      if(b.from===null&&m.parts.length===2&&m.parts[1]>size&&Math.random()<.5){
+        m.parts.push(Math.max(size,m.parts[1]*.7));m.seeds.push(rnd(0,100));m.sq=.3;puff(m.x,m.y-topOf(m),24);save();return false;
+      }if(b.ice)m.frozen=180;m.sq=b.big?.3:.18;puff(b.x,b.y,b.big?40:14,b.big?1.5:1);
+      if(hpMode&&(m.hits=(m.hits||0)+(b.big?3:1))>MAXHIT){m.dead=true;puff(m.x,m.y-topOf(m)/2,90,1.8)}
+      if(!b.big)return false; // 大絕會貫穿
+    }
+    if(!off(b.x)&&b.y>ground(b.x)){
+      // 雪崩落地：25% 雪球、25% 積雪、其餘碎掉；一般雪球一律積雪
+      const roll_=b.from===null?Math.random():.3;
+      if(roll_<.25&&men.length<25){men.push(make(b.x,14));save()}
+      else if(roll_<.5)pile(b.x,size*.8,Math.max(1,Math.round(size/3)));
+      puff(b.x,ground(b.x),b.big?60:6,b.big?1.6:.7);return false}
+    if(b.y>H)return false;
+    circle(b.x,b.y,size,b.ice?'#8fd3ff':'#fff');return true;
+  });
+  dragonTick();
+}
+function drawGround(){
+  g.fillStyle='#2e3036';g.beginPath();g.roundRect(left,base-4,right-left,70,14);g.fill();
+  g.fillStyle='#e6e8eb';g.beginPath();g.moveTo(left,base+6);
+  h.forEach((v,i)=>g.lineTo(left+i*STEP,base-v*Math.min(1,.4+Math.min(i,h.length-1-i)/5)));
+  g.lineTo(right,base+6);
+  for(let x=right;x>=left;x-=24)g.lineTo(x,base+7+Math.sin(x*.045)*3);
+  g.fill();
+}
+function frame(){
+  t++;g.clearRect(0,0,W,H);
+  const want=storm?350:90;
+  while(flakes.length<want)flakes.push({x:rnd(0,W),y:rnd(-H,0),r:rnd(.7,2.4),p:rnd(0,7)});
+  flakes=flakes.filter(f=>{
+    f.y+=f.r*(storm?1.1:.5);f.x+=Math.sin(t*.02+f.p)*.4+(storm?1:0);
+    if(hpMode){
+      const m=men.find(m=>m.parts.length>1&&!m.air&&m.hits&&Math.abs(f.x-m.x)<m.r&&f.y>m.y-topOf(m)&&f.y<m.y);
+      if(m){absorb(m,.0175);return false}
+    }
+    if(f.x>left&&f.x<right&&f.y>ground(f.x)&&f.y<base){const i=idx(f.x);if(h[i]<55){h[i]+=f.r*.12}return false}
+    if(f.y>H||f.x>W+10)return false;
+    circle(f.x,f.y,f.r,'rgba(235,240,245,.65)');return true;
+  });
+  if(t%4===0)for(let i=1;i<h.length-1;i++)h[i]+=((h[i-1]+h[i+1])/2-h[i])*.15;
+  drawGround();
+  for(const m of men){
+    const held=drag&&drag.m===m&&drag.moved;
+    if(!held){
+      const gy=ground(m.x);
+      if(m.air){
+        m.vy+=.55;m.x+=m.vx;m.y+=m.vy;
+        if(tryStack(m))continue;
+        if(m.y-topOf(m)>H||m.x<-100||m.x>W+100)m.dead=true;
+        if(!off(m.x)&&m.y>=ground(m.x)&&m.y-m.vy<=ground(m.x)+20&&m.vy>0){
+          if(m.vy>15){m.dead=true;puff(m.x,ground(m.x)-m.r,60,1.6)}
+          else{m.sq=Math.min(.3,m.vy*.025);puff(m.x,ground(m.x),8);m.air=false;m.y=ground(m.x);m.vy=0;if(m.parts.length>1)m.vx=0;save()}
+        }
+      }else{
+        if(off(m.x)){m.air=true;m.vy=0}
+        else if(m.y<gy-10)m.air=true;else m.y+=(gy+4-m.y)*.2;
+        if(m.parts.length===1){
+          if(Math.abs(m.vx)>.15){m.x+=m.vx;m.rot+=m.vx/m.r;m.vx*=.95}
+          else m.vx=0;
+        }
+      }
+    }
+    m.sq*=.85;if(!m.dead)snowman(m);
+  }
+  fight();
+  if(men.some(m=>m.dead)){men=men.filter(m=>!m.dead);save()}
+  if(roll)snowman(roll);
+  puffs=puffs.filter(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.15;circle(p.x,p.y,p.r,'#eef0f3');return--p.life>0});
+  requestAnimationFrame(frame);
+}
+addEventListener('resize',resize);
+resize();load();frame();
+</script>
+</body>
+</html>
